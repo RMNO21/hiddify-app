@@ -54,6 +54,10 @@ jobs:
           RELEASE_NAME: ${{ inputs.tag-name }}
         run: |
           set -euo pipefail
+          if [ -z "${GOOGLE_PLAY_SERVICE_ACCOUNT_JSON:-}" ]; then
+            echo "::warning::GOOGLE_PLAY_SERVICE_ACCOUNT_JSON is not set; skipping Google Play upload."
+            exit 0
+          fi
           pip install --quiet google-api-python-client google-auth google-auth-httplib2
           if [ "$RELEASE_NAME" = draft ]; then
             RELEASE_NAME="$(sed -n 's/^version: *\([^+ ]*\)+.*/\1/p' pubspec.yaml)-draft.${GITHUB_SHA::7}"
