@@ -437,12 +437,13 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
           webBody.contains("available in your country") ||
           webBody.contains("available in your region") ||
           webBody.contains("supported in your region") ||
+          webBody.contains("not supported") ||
+          webBody.contains("not available") ||
           webBody.contains("stay tuned!")) {
         return GeminiProxyStatus.blocked;
       }
 
-      if (webCode == 200 &&
-          (webBody.contains("bardchatui") || webBody.contains("servicelogin") || webBody.contains("gemini"))) {
+      if (webCode == 200 && webBody.contains("bardchatui") && webBody.contains("servicelogin")) {
         return GeminiProxyStatus.supported;
       }
 
