@@ -409,47 +409,46 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
         return GeminiProxyStatus.blocked;
       }
 
-      // Step 2: Authoritative web check on gemini.google.com/app with a generous 15s timeout
-      // (the SSR HTML is ~760KB and can take >6s on slower tunnels).
-      final webResp = await client.probeUrl(
-        "https://gemini.google.com/app",
-        cancelToken: cancelToken,
-        timeout: const Duration(seconds: 15),
-        followRedirects: true,
-        maxRedirects: 3,
-        headers: const {"Accept-Language": "en-US,en;q=0.9"},
-      );
+      // Step 2: Check gemini.google.com/app only for explicit geo-block messages.
+      // Shared VPN IPs often get `302 -> google.com/sorry/index` for unauthenticated
+      // requests even though logged-in browsers work fine; since Step 1 already
+      // proved the IP's country is accepted (API_KEY_INVALID), `sorry/index` or
+      // web timeouts must NOT mark a working proxy as blocked.
+      try {
+        final webResp = await client.probeUrl(
+          "https://gemini.google.com/app",
+          cancelToken: cancelToken,
+          timeout: const Duration(seconds: 8),
+          followRedirects: true,
+          maxRedirects: 3,
+          headers: const {"Accept-Language": "en-US,en;q=0.9"},
+        );
 
-      final webCode = webResp.statusCode ?? 0;
-      final finalUrl = webResp.realUri.toString().toLowerCase();
-      final webBody = (webResp.data ?? "")
-          .toLowerCase()
-          .replaceAll("&#39;", "'")
-          .replaceAll("&apos;", "'")
-          .replaceAll(r"\u0027", "'");
-      final cfMitigated = (webResp.headers.value("cf-mitigated") ?? "").toLowerCase();
+        final webCode = webResp.statusCode ?? 0;
+        final finalUrl = webResp.realUri.toString().toLowerCase();
+        final webBody = (webResp.data ?? "")
+            .toLowerCase()
+            .replaceAll("&#39;", "'")
+            .replaceAll("&apos;", "'")
+            .replaceAll(r"\u0027", "'");
 
-      if (webCode == 403 ||
-          webCode == 451 ||
-          cfMitigated.contains("challenge") ||
-          finalUrl.contains("unsupported") ||
-          finalUrl.contains("policies.google.com") ||
-          finalUrl.contains("sorry/index") ||
-          webBody.contains("supported in your country") ||
-          webBody.contains("available in your country") ||
-          webBody.contains("available in your region") ||
-          webBody.contains("supported in your region") ||
-          webBody.contains("not supported") ||
-          webBody.contains("not available") ||
-          webBody.contains("stay tuned!")) {
-        return GeminiProxyStatus.blocked;
+        if (webCode == 403 ||
+            webCode == 451 ||
+            finalUrl.contains("unsupported") ||
+            webBody.contains("supported in your country") ||
+            webBody.contains("available in your country") ||
+            webBody.contains("available in your region") ||
+            webBody.contains("supported in your region") ||
+            webBody.contains("not supported in your") ||
+            webBody.contains("not available in your") ||
+            webBody.contains("stay tuned!")) {
+          return GeminiProxyStatus.blocked;
+        }
+      } catch (_) {
+        // Step 1 already confirmed API_KEY_INVALID (supported region); don't fail on web timeout.
       }
 
-      if (webCode == 200 && webBody.contains("bardchatui") && webBody.contains("servicelogin")) {
-        return GeminiProxyStatus.supported;
-      }
-
-      return GeminiProxyStatus.blocked;
+      return GeminiProxyStatus.supported;
     } on DioException catch (_) {
       return GeminiProxyStatus.blocked;
     } catch (_) {
