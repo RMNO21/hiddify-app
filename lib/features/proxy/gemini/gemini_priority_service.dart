@@ -11,6 +11,7 @@ import 'package:hiddify/features/profile/notifier/active_profile_notifier.dart';
 import 'package:hiddify/features/proxy/active/active_proxy_notifier.dart';
 import 'package:hiddify/features/proxy/data/proxy_data_providers.dart';
 import 'package:hiddify/features/proxy/model/proxy_entity.dart';
+import 'package:hiddify/features/settings/data/config_option_repository.dart';
 import 'package:hiddify/hiddifycore/generated/v2/hcore/hcore.pb.dart';
 import 'package:hiddify/utils/custom_loggers.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -274,7 +275,7 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
       await Future<void>.delayed(_switchSettleDelay);
       if (epoch != _epoch || cancelToken.isCancelled) return;
 
-      final result = await probeGemini(client, cancelToken);
+      final result = await _probeCandidate(client, candidate.tag, cancelToken);
       if (epoch != _epoch || cancelToken.isCancelled) return;
 
       final updatedCache = Map<String, GeminiCacheEntry>.from(state.cache)
@@ -348,7 +349,7 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
       await Future<void>.delayed(_switchSettleDelay);
       if (epoch != _epoch || cancelToken.isCancelled) return;
 
-      final result = await probeGemini(client, cancelToken);
+      final result = await _probeCandidate(client, candidate.tag, cancelToken);
       if (epoch != _epoch || cancelToken.isCancelled) return;
 
       final updatedCache = Map<String, GeminiCacheEntry>.from(state.cache)
@@ -373,6 +374,33 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
       activeStatus: bestGeminiTag != null ? GeminiProxyStatus.supported : GeminiProxyStatus.blocked,
       noSupportedFound: bestGeminiTag == null,
     );
+  }
+
+  Future<GeminiProxyStatus> _probeCandidate(DioHttpClient client, String tag, CancelToken cancelToken) async {
+    final portOpen = client.port > 0 && await client.isPortOpen("127.0.0.1", client.port);
+    if (portOpen) {
+      return probeGemini(client, cancelToken);
+    }
+    // On Android VPN mode, the app itself is excluded from TUN so `direct` bypasses the VPN.
+    // Use sing-box Clash API delay endpoint to test the outbound directly inside the core.
+    final clashPort = ref.read(ConfigOptions.clashApiPort);
+    if (clashPort > 0) {
+      try {
+        final testUrl = Uri.encodeComponent(r"https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta");
+        final resp = await client.probeUrl(
+          "http://127.0.0.1:$clashPort/proxies/${Uri.encodeComponent(tag)}/delay?timeout=4000&url=$testUrl&expected=200",
+          cancelToken: cancelToken,
+          timeout: const Duration(seconds: 5),
+        );
+        if (resp.statusCode == 200) {
+          return GeminiProxyStatus.supported;
+        }
+        return GeminiProxyStatus.blocked;
+      } catch (_) {
+        return GeminiProxyStatus.blocked;
+      }
+    }
+    return probeGemini(client, cancelToken);
   }
 
   /// Lightweight HTTP probe to determine if the active outbound can access Google Gemini.
