@@ -136,17 +136,19 @@ class DioHttpClient with InfraLogger {
   Future<Response<String>> probeUrl(
     String url, {
     CancelToken? cancelToken,
-    Duration timeout = const Duration(seconds: 4),
-    bool followRedirects = false,
+    Duration timeout = const Duration(seconds: 6),
+    bool followRedirects = true,
+    int maxRedirects = 3,
     Map<String, dynamic>? headers,
   }) async {
-    final portOpen = await isPortOpen("127.0.0.1", port, timeout: const Duration(milliseconds: 500));
-    final mode = portOpen ? "proxy" : "direct";
+    final useProxy = port > 0 && (Platform.isAndroid || await isPortOpen("127.0.0.1", port, timeout: const Duration(milliseconds: 1200)));
+    final mode = useProxy ? "proxy" : "direct";
     final dio = _dio[mode]!;
 
     final opts = Options(
       responseType: ResponseType.plain,
       followRedirects: followRedirects,
+      maxRedirects: maxRedirects,
       validateStatus: (_) => true,
       sendTimeout: timeout,
       receiveTimeout: timeout,

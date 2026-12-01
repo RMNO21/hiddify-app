@@ -11,7 +11,6 @@ import 'package:hiddify/features/profile/notifier/active_profile_notifier.dart';
 import 'package:hiddify/features/proxy/active/active_proxy_notifier.dart';
 import 'package:hiddify/features/proxy/data/proxy_data_providers.dart';
 import 'package:hiddify/features/proxy/model/proxy_entity.dart';
-import 'package:hiddify/features/settings/data/config_option_repository.dart';
 import 'package:hiddify/hiddifycore/generated/v2/hcore/hcore.pb.dart';
 import 'package:hiddify/utils/custom_loggers.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -136,7 +135,7 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
 
     // Re-check Gemini if the core's auto-selector (e.g. `lowest`) switches to an untested/blocked node.
     ref.listen(
-      mainOutboundsNotifierProvider.select((v) => v.valueOrNull?.items.firstOrNull?.selectedTag),
+      mainOutboundsNotifierProvider.select((v) => v.valueOrNull?.items.firstOrNull?.selected),
       (previous, next) {
         if (next == null || next.isEmpty || next == previous) return;
         if (state.isChecking || !ref.read(Preferences.geminiPriority)) return;
@@ -151,6 +150,13 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
     );
 
     ref.onDispose(_cancelOngoing);
+
+    // If the app starts up already connected (e.g. after PC restart / auto-start),
+    // trigger the Gemini check immediately without requiring a manual tap.
+    if (ref.read(Preferences.geminiPriority) && ref.read(connectionNotifierProvider).valueOrNull is Connected) {
+      Future.microtask(ensureBestGeminiProxy);
+    }
+
     return const GeminiPriorityState();
   }
 
@@ -377,39 +383,18 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
   }
 
   Future<GeminiProxyStatus> _probeCandidate(DioHttpClient client, String tag, CancelToken cancelToken) async {
-    final portOpen = client.port > 0 && await client.isPortOpen("127.0.0.1", client.port);
-    if (portOpen) {
-      return probeGemini(client, cancelToken);
-    }
-    // On Android VPN mode, the app itself is excluded from TUN so `direct` bypasses the VPN.
-    // Use sing-box Clash API delay endpoint to test the outbound directly inside the core.
-    final clashPort = ref.read(ConfigOptions.clashApiPort);
-    if (clashPort > 0) {
-      try {
-        final testUrl = Uri.encodeComponent(r"https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta");
-        final resp = await client.probeUrl(
-          "http://127.0.0.1:$clashPort/proxies/${Uri.encodeComponent(tag)}/delay?timeout=4000&url=$testUrl&expected=200",
-          cancelToken: cancelToken,
-          timeout: const Duration(seconds: 5),
-        );
-        if (resp.statusCode == 200) {
-          return GeminiProxyStatus.supported;
-        }
-        return GeminiProxyStatus.blocked;
-      } catch (_) {
-        return GeminiProxyStatus.blocked;
-      }
-    }
     return probeGemini(client, cancelToken);
   }
 
   /// Lightweight HTTP probe to determine if the active outbound can access Google Gemini.
   static Future<GeminiProxyStatus> probeGemini(DioHttpClient client, CancelToken cancelToken) async {
     try {
+      // Step 1: Fast-fail on Gemini API geo-block (only used as negative filter;
+      // discovery JSON can still return 200 on IPs where gemini.google.com is blocked).
       final apiResp = await client.probeUrl(
         "https://generativelanguage.googleapis.com/\$discovery/rest?version=v1beta",
         cancelToken: cancelToken,
-        timeout: const Duration(seconds: 4),
+        timeout: const Duration(seconds: 5),
       );
 
       final apiCode = apiResp.statusCode ?? 0;
@@ -417,36 +402,47 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
       if (apiCode == 403 ||
           apiCode == 451 ||
           apiBody.contains("user location is not supported") ||
-          apiBody.contains("not supported in your country")) {
+          apiBody.contains("supported in your country")) {
         return GeminiProxyStatus.blocked;
       }
 
+      // Step 2: Authoritative check on gemini.google.com/app following redirects,
+      // so geo-blocked landing pages ("Gemini isn't currently supported in your country")
+      // are reliably detected.
       final webResp = await client.probeUrl(
         "https://gemini.google.com/app",
         cancelToken: cancelToken,
-        timeout: const Duration(seconds: 4),
-        followRedirects: false,
+        timeout: const Duration(seconds: 6),
+        followRedirects: true,
+        maxRedirects: 3,
         headers: const {"Accept-Language": "en-US,en;q=0.9"},
       );
 
       final webCode = webResp.statusCode ?? 0;
-      final webBody = (webResp.data ?? "").toLowerCase();
-      final location = (webResp.headers.value("location") ?? "").toLowerCase();
+      final finalUrl = webResp.realUri.toString().toLowerCase();
+      final webBody = (webResp.data ?? "")
+          .toLowerCase()
+          .replaceAll("&#39;", "'")
+          .replaceAll("&apos;", "'")
+          .replaceAll(r"\u0027", "'");
       final cfMitigated = (webResp.headers.value("cf-mitigated") ?? "").toLowerCase();
 
       if (webCode == 403 ||
           webCode == 451 ||
           cfMitigated.contains("challenge") ||
-          location.contains("unsupported") ||
-          location.contains("policies.google.com") ||
-          location.contains("sorry/index") ||
-          webBody.contains("isn't available in your country") ||
-          webBody.contains("not supported in your country") ||
-          webBody.contains("not available in your region")) {
+          finalUrl.contains("unsupported") ||
+          finalUrl.contains("policies.google.com") ||
+          finalUrl.contains("sorry/index") ||
+          webBody.contains("supported in your country") ||
+          webBody.contains("available in your country") ||
+          webBody.contains("available in your region") ||
+          webBody.contains("supported in your region") ||
+          webBody.contains("stay tuned!")) {
         return GeminiProxyStatus.blocked;
       }
 
-      if (apiCode == 200 || webCode == 200 || (webCode >= 300 && webCode < 400)) {
+      if (webCode == 200 &&
+          (webBody.contains("bardchatui") || webBody.contains("servicelogin") || webBody.contains("gemini"))) {
         return GeminiProxyStatus.supported;
       }
 
