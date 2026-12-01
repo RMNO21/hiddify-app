@@ -141,8 +141,8 @@ class DioHttpClient with InfraLogger {
     int maxRedirects = 3,
     Map<String, dynamic>? headers,
   }) async {
-    final useProxy = port > 0 && (Platform.isAndroid || await isPortOpen("127.0.0.1", port, timeout: const Duration(milliseconds: 1200)));
-    final mode = useProxy ? "proxy" : "direct";
+    final portOpen = port > 0 && await isPortOpen("127.0.0.1", port, timeout: const Duration(milliseconds: 1200));
+    final mode = portOpen ? "proxy" : "direct";
     final dio = _dio[mode]!;
 
     final opts = Options(

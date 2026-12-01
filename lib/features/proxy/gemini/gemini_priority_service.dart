@@ -389,10 +389,12 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
   /// Lightweight HTTP probe to determine if the active outbound can access Google Gemini.
   static Future<GeminiProxyStatus> probeGemini(DioHttpClient client, CancelToken cancelToken) async {
     try {
-      // Step 1: Fast-fail on Gemini API geo-block (only used as negative filter;
-      // discovery JSON can still return 200 on IPs where gemini.google.com is blocked).
+      // Step 1: Server-side Gemini region check using a dummy API key.
+      // Google checks IP geo-location BEFORE validating the key:
+      // - Supported region -> 400 with reason "API_KEY_INVALID" ("API key not valid").
+      // - Unsupported/sanctioned region -> 400/403 with "User location is not supported".
       final apiResp = await client.probeUrl(
-        "https://generativelanguage.googleapis.com/\$discovery/rest?version=v1beta",
+        "https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSyDummyKeyForRegionCheck1234567890",
         cancelToken: cancelToken,
         timeout: const Duration(seconds: 5),
       );
@@ -402,13 +404,13 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
       if (apiCode == 403 ||
           apiCode == 451 ||
           apiBody.contains("user location is not supported") ||
-          apiBody.contains("supported in your country")) {
+          apiBody.contains("location is not supported") ||
+          apiBody.contains("supported in your country") ||
+          (!apiBody.contains("api_key_invalid") && !apiBody.contains("api key not valid"))) {
         return GeminiProxyStatus.blocked;
       }
 
-      // Step 2: Authoritative check on gemini.google.com/app following redirects,
-      // so geo-blocked landing pages ("Gemini isn't currently supported in your country")
-      // are reliably detected.
+      // Step 2: Authoritative web check on gemini.google.com/app following redirects.
       final webResp = await client.probeUrl(
         "https://gemini.google.com/app",
         cancelToken: cancelToken,
