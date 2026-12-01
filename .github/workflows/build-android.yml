@@ -87,7 +87,18 @@ jobs:
           KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
         run: |
-          echo "$SIGNING_KEY" | base64 --decode > android/key.jks
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "No ANDROID_SIGNING_KEY configured; generating a self-signed keystore for fork APK."
+            STORE_PASSWORD="hiddify-fork-password"
+            KEY_PASSWORD="hiddify-fork-password"
+            KEY_ALIAS="hiddify"
+            keytool -genkeypair -v -keystore android/key.jks -alias "$KEY_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" \
+              -dname "CN=Hiddify Fork, OU=Dev, O=Hiddify, L=Unknown, ST=Unknown, C=US"
+          else
+            echo "$SIGNING_KEY" | base64 --decode > android/key.jks
+          fi
           printf '%s=%s\n' \
             storeFile "$PWD/android/key.jks" \
             storePassword "$STORE_PASSWORD" \

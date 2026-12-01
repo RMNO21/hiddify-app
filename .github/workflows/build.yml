@@ -184,9 +184,8 @@ jobs:
   # with no build at all the previous draft stays.
   draft:
     if: >-
-      !cancelled() && inputs.upload-artifact && needs.test.result == 'success' &&
-      (needs.release.result == 'success' || needs.release.result == 'skipped')
-    needs: [test, android, linux, windows, macos, ios, release]
+      !cancelled() && inputs.upload-artifact && inputs.tag-name == 'draft' && needs.test.result == 'success'
+    needs: [test, android, linux, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
