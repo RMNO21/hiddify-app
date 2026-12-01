@@ -64,7 +64,12 @@ jobs:
           WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
           WINDOWS_SIGNING_SHA1: ${{ secrets.WINDOWS_SIGNING_SHA1 }}
         run: |
-          & .\windows\scripts\configure_windows_signing.ps1
+          if ([string]::IsNullOrWhiteSpace($env:AZURE_SIGNING_ENDPOINT) -and [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_KEY)) {
+            Write-Host "No Windows signing secrets configured; building unsigned Windows packages."
+            "WINDOWS_SIGN_SKIP=true" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          } else {
+            & .\windows\scripts\configure_windows_signing.ps1
+          }
 
       # WINDOWS_SIGN_BACKEND and AZURE_OIDC come from configure_windows_signing.ps1.
       - name: Azure login (OIDC) for Artifact Signing
@@ -85,7 +90,12 @@ jobs:
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-        run: make windows-zip-release
+        run: |
+          if ($env:WINDOWS_SIGN_SKIP -eq 'true') {
+            make windows-zip-release WINDOWS_PACKAGE_HOOK=""
+          } else {
+            make windows-zip-release
+          }
 
       # The non-portable Release tree. Without `release` this is the whole check; with it, the
       # tree is Authenticode-signed *before* Inno/MSIX pack it, so the PE files an install drops
@@ -94,7 +104,7 @@ jobs:
         run: make windows-validate
 
       - name: Sign the Release tree
-        if: inputs.release
+        if: inputs.release && env.WINDOWS_SIGN_SKIP != 'true'
         env: *signing-env
         run: |
           & .\windows\scripts\sign_windows_artifacts.ps1 -Path build\windows\x64\runner\Release
@@ -106,17 +116,22 @@ jobs:
       - name: Package Setup.exe
         if: inputs.release
         env: *signing-env
-        run: make windows-exe-release
+        run: |
+          if ($env:WINDOWS_SIGN_SKIP -eq 'true') {
+            make windows-exe-release WINDOWS_PACKAGE_HOOK=""
+          } else {
+            make windows-exe-release
+          }
 
       - name: Package the MSIX
-        if: inputs.release
+        if: inputs.release && env.WINDOWS_SIGN_SKIP != 'true'
         env: *signing-env
         run: make windows-msix-release
 
       # Signs Setup.exe / MSIX and the PE files inside the portable zip. Skips files that already
       # verify as signed (MSVC runtimes; pre-signed Release PE).
       - name: Sign the packages
-        if: inputs.release
+        if: inputs.release && env.WINDOWS_SIGN_SKIP != 'true'
         env: *signing-env
         run: |
           & .\windows\scripts\sign_windows_artifacts.ps1 -Path dist
