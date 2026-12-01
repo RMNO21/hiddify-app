@@ -389,64 +389,29 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
   /// Lightweight HTTP probe to determine if the active outbound can access Google Gemini.
   static Future<GeminiProxyStatus> probeGemini(DioHttpClient client, CancelToken cancelToken) async {
     try {
-      // Step 1: Server-side Gemini region check using a dummy API key.
-      // Google checks IP geo-location BEFORE validating the key:
-      // - Supported region -> 400 with reason "API_KEY_INVALID" ("API key not valid").
+      // Authoritative server-side Gemini region check (~400 bytes, fast & reliable).
+      // Google checks IP geo-location BEFORE validating the API key:
+      // - Supported region -> 400 with "API_KEY_INVALID" ("API key not valid").
       // - Unsupported/sanctioned region -> 400/403 with "User location is not supported".
       final apiResp = await client.probeUrl(
         "https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSyDummyKeyForRegionCheck1234567890",
         cancelToken: cancelToken,
-        timeout: const Duration(seconds: 5),
+        timeout: const Duration(seconds: 6),
       );
 
       final apiCode = apiResp.statusCode ?? 0;
       final apiBody = (apiResp.data ?? "").toLowerCase();
+
+      if (apiBody.contains("api_key_invalid") || apiBody.contains("api key not valid")) {
+        return GeminiProxyStatus.supported;
+      }
+
       if (apiCode == 403 ||
           apiCode == 451 ||
           apiBody.contains("user location is not supported") ||
           apiBody.contains("location is not supported") ||
-          apiBody.contains("supported in your country") ||
-          (!apiBody.contains("api_key_invalid") && !apiBody.contains("api key not valid"))) {
+          apiBody.contains("supported in your country")) {
         return GeminiProxyStatus.blocked;
-      }
-
-      // Step 2: Authoritative web check on gemini.google.com/app following redirects.
-      final webResp = await client.probeUrl(
-        "https://gemini.google.com/app",
-        cancelToken: cancelToken,
-        timeout: const Duration(seconds: 6),
-        followRedirects: true,
-        maxRedirects: 3,
-        headers: const {"Accept-Language": "en-US,en;q=0.9"},
-      );
-
-      final webCode = webResp.statusCode ?? 0;
-      final finalUrl = webResp.realUri.toString().toLowerCase();
-      final webBody = (webResp.data ?? "")
-          .toLowerCase()
-          .replaceAll("&#39;", "'")
-          .replaceAll("&apos;", "'")
-          .replaceAll(r"\u0027", "'");
-      final cfMitigated = (webResp.headers.value("cf-mitigated") ?? "").toLowerCase();
-
-      if (webCode == 403 ||
-          webCode == 451 ||
-          cfMitigated.contains("challenge") ||
-          finalUrl.contains("unsupported") ||
-          finalUrl.contains("policies.google.com") ||
-          finalUrl.contains("sorry/index") ||
-          webBody.contains("supported in your country") ||
-          webBody.contains("available in your country") ||
-          webBody.contains("available in your region") ||
-          webBody.contains("supported in your region") ||
-          webBody.contains("not supported") ||
-          webBody.contains("not available") ||
-          webBody.contains("stay tuned!")) {
-        return GeminiProxyStatus.blocked;
-      }
-
-      if (webCode == 200 && webBody.contains("bardchatui") && webBody.contains("servicelogin")) {
-        return GeminiProxyStatus.supported;
       }
 
       return GeminiProxyStatus.blocked;
