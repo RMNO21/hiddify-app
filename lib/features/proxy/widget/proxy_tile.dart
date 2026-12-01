@@ -6,11 +6,13 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:gap/gap.dart';
 import 'package:hiddify/core/localization/translations.dart';
 import 'package:hiddify/core/model/constants.dart';
+import 'package:hiddify/core/preferences/general_preferences.dart';
 import 'package:hiddify/core/router/dialog/dialog_notifier.dart';
 import 'package:hiddify/core/widget/ambient_motion.dart';
 import 'package:hiddify/core/widget/unique_keys_layout.dart';
 import 'package:hiddify/features/profile/notifier/active_profile_notifier.dart';
 import 'package:hiddify/features/proxy/active/ip_widget.dart';
+import 'package:hiddify/features/proxy/gemini/gemini_priority_service.dart';
 import 'package:hiddify/features/proxy/keep_top/keep_top.dart';
 import 'package:hiddify/features/proxy/model/proxy_entity.dart';
 import 'package:hiddify/features/proxy/overview/proxies_overview_notifier.dart';
@@ -61,6 +63,10 @@ class ProxyTile extends HookConsumerWidget with PresLogger {
     final theme = Theme.of(context);
     final t = ref.watch(translationsProvider).requireValue;
     final style = ref.watch(proxyPingStyleNotifierProvider);
+    final geminiEnabled = ref.watch(Preferences.geminiPriority);
+    final geminiStatus = geminiEnabled
+        ? ref.watch(geminiPriorityProvider.select((s) => s.statusFor(proxy.tag)))
+        : GeminiProxyStatus.unknown;
     final state = proxy.rowState;
     // pops play when a value arrives in this row, not when the row is first built or scrolled in
     final previousState = usePrevious(state);
@@ -150,6 +156,22 @@ class ProxyTile extends HookConsumerWidget with PresLogger {
             ),
           ),
           if (word != null) Text('  ·  $word', maxLines: 1, style: TextStyle(color: colors.accent)),
+          if (!proxy.isGroup && geminiStatus == GeminiProxyStatus.supported)
+            const Padding(
+              padding: EdgeInsetsDirectional.only(start: 6),
+              child: Tooltip(
+                message: 'Gemini Supported',
+                child: Icon(Icons.auto_awesome_rounded, size: 14, color: Colors.green),
+              ),
+            )
+          else if (!proxy.isGroup && geminiStatus == GeminiProxyStatus.blocked)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(start: 6),
+              child: Tooltip(
+                message: 'Gemini Blocked',
+                child: Icon(Icons.block_rounded, size: 14, color: theme.colorScheme.error),
+              ),
+            ),
         ],
       ),
       trailing: SizedBox(

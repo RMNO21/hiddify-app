@@ -198,4 +198,7 @@ abstract class Preferences {
     },
     mapTo: (value) => "${value.by.name}:${value.mode.name}",
   );
+
+  /// Prioritize proxies that can unblock Google Gemini when connecting and sorting.
+  static final geminiPriority = PreferencesNotifier.create<bool, bool>("gemini_priority", false);
 }

@@ -12,6 +12,7 @@ import 'package:hiddify/features/settings/data/config_option_repository.dart';
 import 'package:hiddify/features/settings/widget/preference_tile.dart';
 import 'package:hiddify/hiddifycore/core_interface/core_interface_mobile.dart';
 import 'package:hiddify/singbox/model/singbox_config_enum.dart';
+import 'package:hiddify/utils/uri_utils.dart';
 import 'package:hiddify/utils/utils.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:humanizer/humanizer.dart';
@@ -41,6 +42,43 @@ class GeneralPage extends HookConsumerWidget {
             value: ref.watch(Preferences.autoCheckIp),
             secondary: const Icon(Icons.flag_rounded),
             onChanged: ref.read(Preferences.autoCheckIp.notifier).update,
+          ),
+          Builder(
+            builder: (context) {
+              final isFa = Localizations.localeOf(context).languageCode == 'fa';
+              const repoUrl = 'https://github.com/RMNO21/hiddify-app';
+              return SwitchListTile.adaptive(
+                title: Text(isFa ? 'اولویت و بررسی جمنای (Gemini)' : 'Gemini Priority Mode'),
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      isFa
+                          ? 'اتصال خودکار و اولویت‌بندی کانفیگ‌های رفع تحریم جمنای (در صورت نبود، اتصال عادی برقرار می‌شود)'
+                          : 'Automatically prioritize proxies that unblock Google Gemini (falls back to normal VPN if none found)',
+                    ),
+                    const SizedBox(height: 4),
+                    InkWell(
+                      onTap: () => UriUtils.tryLaunch(Uri.parse(repoUrl)),
+                      child: Text(
+                        isFa
+                            ? 'آپشن اضافه شده توسط Raman tondro · لینک گیتهاب'
+                            : 'Added by Raman tondro · GitHub Repository',
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.primary,
+                          decoration: TextDecoration.underline,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                isThreeLine: true,
+                secondary: const Icon(Icons.auto_awesome_rounded),
+                value: ref.watch(Preferences.geminiPriority),
+                onChanged: ref.read(Preferences.geminiPriority.notifier).update,
+              );
+            },
           ),
           if (PlatformUtils.isAndroid) ...[
             SwitchListTile.adaptive(

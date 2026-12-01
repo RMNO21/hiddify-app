@@ -8,6 +8,7 @@ import 'package:hiddify/core/preferences/general_preferences.dart';
 import 'package:hiddify/core/router/dialog/dialog_notifier.dart';
 import 'package:hiddify/core/widget/adaptive_icon.dart';
 import 'package:hiddify/features/connection/notifier/connection_notifier.dart';
+import 'package:hiddify/features/proxy/gemini/gemini_priority_service.dart';
 import 'package:hiddify/features/proxy/keep_top/keep_top_widgets.dart';
 import 'package:hiddify/features/proxy/model/proxy_entity.dart';
 import 'package:hiddify/features/proxy/overview/proxies_overview_notifier.dart';
@@ -36,6 +37,22 @@ class ProxiesOverviewPage extends HookConsumerWidget with PresLogger {
       appBar: AppBar(
         title: Text(t.pages.proxies.title),
         actions: [
+          if (ref.watch(Preferences.geminiPriority) && proxies.valueOrNull != null)
+            Builder(
+              builder: (context) {
+                final gemini = ref.watch(geminiPriorityProvider);
+                final isFa = Localizations.localeOf(context).languageCode == 'fa';
+                return IconButton(
+                  tooltip: isFa ? 'بررسی جمنای برای کانفیگ‌ها' : 'Scan proxies for Gemini',
+                  onPressed: gemini.isChecking
+                      ? null
+                      : () => ref.read(geminiPriorityProvider.notifier).scanAllAliveProxies(),
+                  icon: gemini.isChecking
+                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.auto_awesome_rounded),
+                );
+              },
+            ),
           const KeepTopAction(),
           PopupMenuButton<ProxiesSort>(
             initialValue: sortBy,

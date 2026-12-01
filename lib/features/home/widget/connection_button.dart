@@ -21,6 +21,7 @@ import 'package:hiddify/features/connection/notifier/connection_notifier.dart';
 import 'package:hiddify/features/home/widget/eclipse_button_painter.dart';
 import 'package:hiddify/features/profile/notifier/active_profile_notifier.dart';
 import 'package:hiddify/features/proxy/active/active_proxy_notifier.dart';
+import 'package:hiddify/features/proxy/gemini/gemini_priority_service.dart';
 import 'package:hiddify/features/proxy/model/connection_health.dart';
 import 'package:hiddify/features/proxy/model/proxy_entity.dart';
 import 'package:hiddify/features/stats/notifier/stats_notifier.dart';
@@ -86,10 +87,36 @@ class ConnectionButton extends HookConsumerWidget {
 
     // Connected means some server answers; the user's pick or the chain hop can still be down.
     final health = ref.watch(connectionHealthProvider);
+    final geminiEnabled = ref.watch(Preferences.geminiPriority);
+    final gemini = geminiEnabled ? ref.watch(geminiPriorityProvider) : null;
+    final isFa = Localizations.localeOf(context).languageCode == 'fa';
     final h = t.connection.health;
     final chainName = health?.chain?.present(t) ?? '';
     final degraded = look == _Look.connected && (health?.degraded ?? false);
     final hopPending = look == _Look.connected && (health?.hopPending ?? false);
+    final geminiChecking = look == _Look.connected && (gemini?.isChecking ?? false);
+
+    String? effectiveHint() {
+      if (look == _Look.failed) return t.connection.tapToRetry;
+      if (look == _Look.connected && gemini != null) {
+        if (gemini.isChecking) {
+          return gemini.totalCount > 0
+              ? (isFa
+                    ? 'تست جمنای (${gemini.testedCount} از ${gemini.totalCount})'
+                    : 'Testing Gemini (${gemini.testedCount}/${gemini.totalCount})')
+              : (isFa ? 'در حال بررسی جمنای...' : 'Checking Gemini...');
+        }
+        if (gemini.activeStatus == GeminiProxyStatus.supported) {
+          return isFa ? 'جمنای فعال ✨' : 'Gemini Ready ✨';
+        }
+        if (gemini.noSupportedFound) {
+          return isFa
+              ? 'کانفیگی برای جمنای پیدا نشد ⚠️ (متصل به رفع فیلتر عادی)'
+              : 'No Gemini proxy found ⚠️ (Normal VPN)';
+        }
+      }
+      return null;
+    }
 
     const buttonTheme = ConnectionButtonTheme.light;
     final today = DateTime.now();
@@ -109,6 +136,7 @@ class ConnectionButton extends HookConsumerWidget {
         _Look.waiting => t.connection.waiting,
         _Look.noProxies => t.connection.noAvailableProxies,
         // connected says the traffic gets through; when it does not, say what stops it
+        _Look.connected when geminiChecking => isFa ? 'بررسی جمنای...' : 'Checking Gemini...',
         _Look.connected when degraded =>
           health!.pick == HealthState.failed ? h.pickDead : h.hopFailed(chain: chainName),
         _Look.connected when hopPending => h.hopPending(chain: chainName),
@@ -117,8 +145,8 @@ class ConnectionButton extends HookConsumerWidget {
         _Look.disconnecting => t.connection.disconnecting,
         _Look.failed => t.connection.failed,
       },
-      hint: look == _Look.failed ? t.connection.tapToRetry : null,
-      searching: hopPending,
+      hint: effectiveHint(),
+      searching: hopPending || geminiChecking,
       // the chain hop, while the core runs with the chain on
       hop: {_Look.connected, _Look.noProxies, _Look.waiting}.contains(look)
           ? ref.watch(activeProxyCardProvider.select((card) => card?.hopStatus == null ? null : card))

@@ -6,10 +6,12 @@ import 'package:fpdart/fpdart.dart' show unit;
 import 'package:hiddify/core/haptic/haptic_service.dart';
 import 'package:hiddify/core/localization/translations.dart';
 import 'package:hiddify/core/notification/in_app_notification_controller.dart';
+import 'package:hiddify/core/preferences/general_preferences.dart';
 import 'package:hiddify/core/preferences/preferences_provider.dart';
 import 'package:hiddify/core/utils/preferences_utils.dart';
 import 'package:hiddify/features/connection/notifier/connection_notifier.dart';
 import 'package:hiddify/features/proxy/data/proxy_data_providers.dart';
+import 'package:hiddify/features/proxy/gemini/gemini_priority_service.dart';
 import 'package:hiddify/features/proxy/widget/upload_speed.dart';
 import 'package:hiddify/features/settings/data/config_option_repository.dart';
 import 'package:hiddify/hiddifycore/generated/v2/hcore/hcore.pb.dart';
@@ -98,6 +100,8 @@ class ProxiesOverviewNotifier extends _$ProxiesOverviewNotifier with AppLogger {
     // channel; the stream below lives on the old one.
     ref.watch(coreRestartSignalProvider);
     final sortBy = ref.watch(proxiesSortNotifierProvider);
+    final geminiEnabled = ref.watch(Preferences.geminiPriority);
+    final geminiCache = geminiEnabled ? ref.watch(geminiPriorityProvider.select((s) => s.cache)) : null;
     // Reopening the stream also runs build, and that must not drop the pin.
     if (serviceRunning != _lastServiceRunning || sortBy != _lastSortBy) {
       _lastServiceRunning = serviceRunning;
@@ -132,7 +136,7 @@ class ProxiesOverviewNotifier extends _$ProxiesOverviewNotifier with AppLogger {
           final doubled = _resubscribeDelay * 2;
           _resubscribeDelay = doubled < _maxResubscribeDelay ? doubled : _maxResubscribeDelay;
         })
-        .asyncMap((proxies) async => await _sortOutbounds(proxies, sortBy));
+        .asyncMap((proxies) async => await _sortOutbounds(proxies, sortBy, geminiCache: geminiCache));
   }
 
   bool? _lastServiceRunning;
@@ -188,7 +192,11 @@ class ProxiesOverviewNotifier extends _$ProxiesOverviewNotifier with AppLogger {
   /// The proxy picked on this page and the row it was in. Cleared by a new connection or sort.
   ({String tag, int index})? _pinned;
 
-  Future<OutboundGroup?> _sortOutbounds(OutboundGroup? proxies, ProxiesSort sortBy) async {
+  Future<OutboundGroup?> _sortOutbounds(
+    OutboundGroup? proxies,
+    ProxiesSort sortBy, {
+    Map<String, GeminiCacheEntry>? geminiCache,
+  }) async {
     if (proxies == null) return null;
 
     final sortedItems = switch (sortBy) {
@@ -229,7 +237,21 @@ class ProxiesOverviewNotifier extends _$ProxiesOverviewNotifier with AppLogger {
       }),
     };
     // a copy: sortedItems reads proxies.items, which is cleared below
-    final items = sortedItems.toList();
+    var items = sortedItems.toList();
+    if (geminiCache != null && geminiCache.isNotEmpty) {
+      int geminiRank(OutboundInfo info) {
+        if (info.isGroup) return -1;
+        final entry = geminiCache[info.tag];
+        if (entry == null || !entry.isFresh) return 1;
+        return switch (entry.status) {
+          GeminiProxyStatus.supported => 0,
+          GeminiProxyStatus.unknown || GeminiProxyStatus.checking => 1,
+          GeminiProxyStatus.blocked => 2,
+        };
+      }
+
+      items = items.sortedWith((a, b) => geminiRank(a).compareTo(geminiRank(b))).toList();
+    }
     // The proxy the user picked stays in the row they tapped, and the rest sorts around it. A new
     // ping used to move it, often to the end of the list, right after the tap.
     if (_pinned case (:final tag, :final index) when proxies.selected == tag) {

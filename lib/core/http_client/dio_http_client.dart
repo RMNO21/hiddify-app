@@ -131,6 +131,35 @@ class DioHttpClient with InfraLogger {
     );
   }
 
+  /// Lightweight HTTP probe for checking service availability (e.g. Gemini)
+  /// without retries and without throwing on non-2xx status codes.
+  Future<Response<String>> probeUrl(
+    String url, {
+    CancelToken? cancelToken,
+    Duration timeout = const Duration(seconds: 4),
+    bool followRedirects = false,
+    Map<String, dynamic>? headers,
+  }) async {
+    final portOpen = await isPortOpen("127.0.0.1", port, timeout: const Duration(milliseconds: 500));
+    final mode = portOpen ? "proxy" : "direct";
+    final dio = _dio[mode]!;
+
+    final opts = Options(
+      responseType: ResponseType.plain,
+      followRedirects: followRedirects,
+      validateStatus: (_) => true,
+      sendTimeout: timeout,
+      receiveTimeout: timeout,
+      headers: {
+        "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        if (headers != null) ...headers,
+      },
+    )..disableRetry = true;
+
+    return dio.get<String>(url, cancelToken: cancelToken, options: opts);
+  }
+
   Future<Response> download(
     String url,
     String path, {
