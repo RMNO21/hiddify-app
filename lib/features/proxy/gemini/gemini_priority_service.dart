@@ -7,6 +7,8 @@ import 'package:hiddify/core/notification/in_app_notification_controller.dart';
 import 'package:hiddify/core/preferences/general_preferences.dart';
 import 'package:hiddify/features/connection/model/connection_status.dart';
 import 'package:hiddify/features/connection/notifier/connection_notifier.dart';
+import 'package:hiddify/features/profile/notifier/active_profile_notifier.dart';
+import 'package:hiddify/features/proxy/active/active_proxy_notifier.dart';
 import 'package:hiddify/features/proxy/data/proxy_data_providers.dart';
 import 'package:hiddify/features/proxy/model/proxy_entity.dart';
 import 'package:hiddify/hiddifycore/generated/v2/hcore/hcore.pb.dart';
@@ -121,6 +123,31 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
         unawaited(ensureBestGeminiProxy());
       }
     });
+
+    // Re-check Gemini when the active subscription/profile updates while connected.
+    ref.listen(activeProfileProvider.select((p) => p.valueOrNull?.lastUpdate), (previous, next) {
+      if (previous == null || next == null || previous == next) return;
+      if (!ref.read(Preferences.geminiPriority)) return;
+      if (ref.read(connectionNotifierProvider).valueOrNull is! Connected) return;
+      state = state.copyWith(cache: const {});
+      unawaited(ensureBestGeminiProxy());
+    });
+
+    // Re-check Gemini if the core's auto-selector (e.g. `lowest`) switches to an untested/blocked node.
+    ref.listen(
+      mainOutboundsNotifierProvider.select((v) => v.valueOrNull?.items.firstOrNull?.selectedTag),
+      (previous, next) {
+        if (next == null || next.isEmpty || next == previous) return;
+        if (state.isChecking || !ref.read(Preferences.geminiPriority)) return;
+        if (ref.read(connectionNotifierProvider).valueOrNull is! Connected) return;
+        if (next == state.activeTag) return;
+        if (state.statusFor(next) == GeminiProxyStatus.supported) {
+          state = state.copyWith(activeTag: next, activeStatus: GeminiProxyStatus.supported, noSupportedFound: false);
+          return;
+        }
+        unawaited(ensureBestGeminiProxy());
+      },
+    );
 
     ref.onDispose(_cancelOngoing);
     return const GeminiPriorityState();
