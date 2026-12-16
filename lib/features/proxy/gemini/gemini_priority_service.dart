@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:hiddify/core/http_client/dio_http_client.dart';
@@ -8,7 +10,6 @@ import 'package:hiddify/core/preferences/general_preferences.dart';
 import 'package:hiddify/features/connection/model/connection_status.dart';
 import 'package:hiddify/features/connection/notifier/connection_notifier.dart';
 import 'package:hiddify/features/profile/notifier/active_profile_notifier.dart';
-import 'package:hiddify/features/proxy/active/active_proxy_notifier.dart';
 import 'package:hiddify/features/proxy/data/proxy_data_providers.dart';
 import 'package:hiddify/features/proxy/model/proxy_entity.dart';
 import 'package:hiddify/hiddifycore/generated/v2/hcore/hcore.pb.dart';
@@ -80,7 +81,26 @@ final geminiPriorityProvider = NotifierProvider<GeminiPriorityNotifier, GeminiPr
 class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogger {
   static const _maxConnectCandidates = 15;
   static const _maxScanCandidates = 30;
-  static const _switchSettleDelay = Duration(milliseconds: 180);
+  static const _switchSettleDelay = Duration(milliseconds: 220);
+
+  static const _unsupportedCountries = <String>{
+    'IR',
+    'RU',
+    'BY',
+    'CN',
+    'HK',
+    'MO',
+    'KP',
+    'SY',
+    'CU',
+    'VE',
+    'AF',
+    'MM',
+    'SD',
+    'SS',
+    'YE',
+    'LY',
+  };
 
   CancelToken? _cancelToken;
   int _epoch = 0;
@@ -93,8 +113,8 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
       final isDisconnected = next.valueOrNull is Disconnected;
 
       if (!wasConnected && isConnected) {
-        if (ref.read(Preferences.geminiPriority)) {
-          unawaited(ensureBestGeminiProxy());
+        if (ref.read(Preferences.geminiPriority) && ref.read(Preferences.geminiAutoMode)) {
+          unawaited(_runAfterDelay(const Duration(milliseconds: 600), ensureBestGeminiProxy));
         }
       } else if (isDisconnected) {
         _cancelOngoing();
@@ -112,58 +132,83 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
     ref.listen<bool>(Preferences.geminiPriority, (previous, enabled) {
       if (!enabled) {
         _cancelOngoing();
+        unawaited(ref.read(Preferences.geminiAutoMode.notifier).update(false));
         state = state.copyWith(
           isChecking: false,
           testedCount: 0,
           totalCount: 0,
+          clearActiveTag: true,
           activeStatus: GeminiProxyStatus.unknown,
           noSupportedFound: false,
         );
-      } else if (ref.read(connectionNotifierProvider).valueOrNull is Connected) {
-        unawaited(ensureBestGeminiProxy());
       }
     });
 
-    // Re-check Gemini when the active subscription/profile updates while connected.
+    // Re-check Gemini when the active subscription updates while connected in Gemini Auto Mode.
     ref.listen(activeProfileProvider.select((p) => p.valueOrNull?.lastUpdate), (previous, next) {
       if (previous == null || next == null || previous == next) return;
-      if (!ref.read(Preferences.geminiPriority)) return;
+      if (!ref.read(Preferences.geminiPriority) || !ref.read(Preferences.geminiAutoMode)) return;
       if (ref.read(connectionNotifierProvider).valueOrNull is! Connected) return;
       state = state.copyWith(cache: const {});
-      unawaited(ensureBestGeminiProxy());
+      unawaited(_runAfterDelay(const Duration(milliseconds: 800), ensureBestGeminiProxy));
     });
-
-    // Re-check Gemini if the core's auto-selector (e.g. `lowest`) switches to an untested/blocked node.
-    ref.listen(
-      mainOutboundsNotifierProvider.select((v) => v.valueOrNull?.items.firstOrNull?.selected),
-      (previous, next) {
-        if (next == null || next.isEmpty || next == previous) return;
-        if (state.isChecking || !ref.read(Preferences.geminiPriority)) return;
-        if (ref.read(connectionNotifierProvider).valueOrNull is! Connected) return;
-        if (next == state.activeTag) return;
-        if (state.statusFor(next) == GeminiProxyStatus.supported) {
-          state = state.copyWith(activeTag: next, activeStatus: GeminiProxyStatus.supported, noSupportedFound: false);
-          return;
-        }
-        unawaited(ensureBestGeminiProxy());
-      },
-    );
 
     ref.onDispose(_cancelOngoing);
 
-    // If the app starts up already connected (e.g. after PC restart / auto-start),
-    // trigger the Gemini check immediately without requiring a manual tap.
-    if (ref.read(Preferences.geminiPriority) && ref.read(connectionNotifierProvider).valueOrNull is Connected) {
-      Future.microtask(ensureBestGeminiProxy);
+    // If the app starts up already connected in Gemini Auto Mode (e.g. after PC restart),
+    // trigger the Gemini check immediately without requiring manual intervention.
+    if (ref.read(Preferences.geminiPriority) &&
+        ref.read(Preferences.geminiAutoMode) &&
+        ref.read(connectionNotifierProvider).valueOrNull is Connected) {
+      Future.microtask(() => _runAfterDelay(const Duration(milliseconds: 600), ensureBestGeminiProxy));
     }
 
     return const GeminiPriorityState();
+  }
+
+  Future<void> _runAfterDelay(Duration delay, Future<void> Function() action) async {
+    final startEpoch = _epoch;
+    await Future<void>.delayed(delay);
+    if (startEpoch != _epoch) return;
+    if (ref.read(connectionNotifierProvider).valueOrNull is! Connected) return;
+    await action();
   }
 
   void _cancelOngoing() {
     _epoch++;
     _cancelToken?.cancel();
     _cancelToken = null;
+  }
+
+  bool get _isConnected => ref.read(connectionNotifierProvider).valueOrNull is Connected;
+
+  /// Activates the dedicated Gemini auto-selector mode (alongside lowest/balance)
+  /// and connects to the fastest Gemini-compatible proxy.
+  Future<void> selectGeminiMode() async {
+    if (!ref.read(Preferences.geminiPriority)) {
+      await ref.read(Preferences.geminiPriority.notifier).update(true);
+    }
+    await ref.read(Preferences.geminiAutoMode.notifier).update(true);
+    if (_isConnected) {
+      await ensureBestGeminiProxy();
+    }
+  }
+
+  /// Disables the dedicated Gemini auto-selector mode without turning off Gemini badges/sorting,
+  /// allowing the user to manually stay on `lowest`, `balance`, or any specific proxy.
+  Future<void> disableGeminiAutoMode() async {
+    _cancelOngoing();
+    if (ref.read(Preferences.geminiAutoMode)) {
+      await ref.read(Preferences.geminiAutoMode.notifier).update(false);
+    }
+    state = state.copyWith(
+      isChecking: false,
+      testedCount: 0,
+      totalCount: 0,
+      clearActiveTag: true,
+      activeStatus: GeminiProxyStatus.unknown,
+      noSupportedFound: false,
+    );
   }
 
   Future<OutboundGroup?> _fetchGroup() async {
@@ -211,17 +256,37 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
     return [...supported, ...untested, ...blocked].take(limit).toList();
   }
 
+  Future<bool> _ensureAndroidProxyReady(DioHttpClient client, int epoch) async {
+    if (!Platform.isAndroid) return true;
+    if (await client.isLocalProxyReady()) return true;
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    if (epoch != _epoch || !_isConnected) return false;
+    if (await client.isLocalProxyReady()) return true;
+
+    loggy.warning("gemini priority: Android local mixed port is unavailable; skipping direct probe to avoid IP leak");
+    state = state.copyWith(isChecking: false, noSupportedFound: false, activeStatus: GeminiProxyStatus.unknown);
+    ref
+        .read(inAppNotificationControllerProvider)
+        .showInfoToast("Enable Mixed Port in Settings > Inbound to test Gemini on Android.");
+    return false;
+  }
+
   /// Finds and selects the fastest proxy that unblocks Google Gemini.
   /// Falls back to the fastest alive proxy if none support Gemini, without disconnecting.
   Future<void> ensureBestGeminiProxy() async {
-    if (!ref.read(Preferences.geminiPriority)) return;
+    if (!ref.read(Preferences.geminiPriority) || !ref.read(Preferences.geminiAutoMode)) return;
+    if (!_isConnected) return;
+
     _cancelOngoing();
     final epoch = _epoch;
     final cancelToken = CancelToken();
     _cancelToken = cancelToken;
 
+    final client = ref.read(httpClientProvider);
+    if (!await _ensureAndroidProxyReady(client, epoch)) return;
+
     var group = await _fetchGroup();
-    if (epoch != _epoch || group == null) return;
+    if (epoch != _epoch || group == null || !_isConnected) return;
 
     final repo = ref.read(proxyRepositoryProvider);
     final hasAnyAlive = group.items.any(
@@ -231,9 +296,9 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
       state = state.copyWith(isChecking: true, testedCount: 0, totalCount: 0, noSupportedFound: false);
       await repo.urlTest(group.tag).run();
       await Future<void>.delayed(const Duration(milliseconds: 900));
-      if (epoch != _epoch) return;
+      if (epoch != _epoch || !_isConnected) return;
       group = await _fetchGroup();
-      if (epoch != _epoch || group == null) return;
+      if (epoch != _epoch || group == null || !_isConnected) return;
     }
 
     final candidates = _rankedCandidates(group, limit: _maxConnectCandidates);
@@ -247,7 +312,7 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
     // Fast path: if a fresh cached supported proxy is already at the top, select it immediately.
     final cachedWinner = candidates.where((c) => state.statusFor(c.tag) == GeminiProxyStatus.supported).firstOrNull;
     if (cachedWinner != null) {
-      if (group.selected != cachedWinner.tag) {
+      if (group.selected != cachedWinner.tag && _isConnected) {
         await repo.selectProxy(group.tag, cachedWinner.tag).run();
       }
       if (epoch != _epoch) return;
@@ -268,20 +333,19 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
       activeStatus: GeminiProxyStatus.checking,
     );
 
-    final client = ref.read(httpClientProvider);
     String? foundTag;
 
     for (var i = 0; i < candidates.length; i++) {
-      if (epoch != _epoch || cancelToken.isCancelled) return;
+      if (epoch != _epoch || cancelToken.isCancelled || !_isConnected) return;
       final candidate = candidates[i];
       state = state.copyWith(testedCount: i + 1, activeTag: candidate.tag);
 
       final selected = await repo.selectProxy(group.tag, candidate.tag).map((_) => true).getOrElse((_) => false).run();
       if (!selected) continue;
       await Future<void>.delayed(_switchSettleDelay);
-      if (epoch != _epoch || cancelToken.isCancelled) return;
+      if (epoch != _epoch || cancelToken.isCancelled || !_isConnected) return;
 
-      final result = await _probeCandidate(client, candidate.tag, cancelToken);
+      final result = await probeGemini(client, cancelToken);
       if (epoch != _epoch || cancelToken.isCancelled) return;
 
       final updatedCache = Map<String, GeminiCacheEntry>.from(state.cache)
@@ -294,7 +358,7 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
       }
     }
 
-    if (epoch != _epoch) return;
+    if (epoch != _epoch || !_isConnected) return;
 
     if (foundTag != null) {
       state = state.copyWith(
@@ -322,13 +386,17 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
   /// Scans all alive proxies in the active group so the proxy list displays Gemini badges
   /// and prioritizes Gemini-capable nodes at the top.
   Future<void> scanAllAliveProxies() async {
+    if (!_isConnected) return;
     _cancelOngoing();
     final epoch = _epoch;
     final cancelToken = CancelToken();
     _cancelToken = cancelToken;
 
+    final client = ref.read(httpClientProvider);
+    if (!await _ensureAndroidProxyReady(client, epoch)) return;
+
     final group = await _fetchGroup();
-    if (epoch != _epoch || group == null) return;
+    if (epoch != _epoch || group == null || !_isConnected) return;
 
     final candidates = _rankedCandidates(group, limit: _maxScanCandidates);
     if (candidates.isEmpty) return;
@@ -342,20 +410,19 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
     );
 
     final repo = ref.read(proxyRepositoryProvider);
-    final client = ref.read(httpClientProvider);
     String? bestGeminiTag;
 
     for (var i = 0; i < candidates.length; i++) {
-      if (epoch != _epoch || cancelToken.isCancelled) return;
+      if (epoch != _epoch || cancelToken.isCancelled || !_isConnected) return;
       final candidate = candidates[i];
       state = state.copyWith(testedCount: i + 1, activeTag: candidate.tag);
 
       final selected = await repo.selectProxy(group.tag, candidate.tag).map((_) => true).getOrElse((_) => false).run();
       if (!selected) continue;
       await Future<void>.delayed(_switchSettleDelay);
-      if (epoch != _epoch || cancelToken.isCancelled) return;
+      if (epoch != _epoch || cancelToken.isCancelled || !_isConnected) return;
 
-      final result = await _probeCandidate(client, candidate.tag, cancelToken);
+      final result = await probeGemini(client, cancelToken);
       if (epoch != _epoch || cancelToken.isCancelled) return;
 
       final updatedCache = Map<String, GeminiCacheEntry>.from(state.cache)
@@ -367,9 +434,9 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
       }
     }
 
-    if (epoch != _epoch) return;
+    if (epoch != _epoch || !_isConnected) return;
 
-    final targetTag = bestGeminiTag ?? originalSelected;
+    final targetTag = ref.read(Preferences.geminiAutoMode) ? (bestGeminiTag ?? originalSelected) : originalSelected;
     if (targetTag.isNotEmpty) {
       await repo.selectProxy(group.tag, targetTag).run();
     }
@@ -382,70 +449,105 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
     );
   }
 
-  Future<GeminiProxyStatus> _probeCandidate(DioHttpClient client, String tag, CancelToken cancelToken) async {
-    return probeGemini(client, cancelToken);
-  }
-
-  /// Lightweight HTTP probe to determine if the active outbound can access Google Gemini.
+  /// Multi-signal lightweight Gemini probe (<1KB total):
+  /// 1. Gemini API geo check (`API_KEY_INVALID` vs location unsupported)
+  /// 2. AI Studio region redirect check (`403`/`available_regions`)
+  /// 3. Gemini Web App RPC (`batchexecute` `maGuAc` -> `wrb.fr`)
+  /// 4. GeoIP country cross-check (`cloudflare cdn-cgi/trace` + `ip-api.com`)
   static Future<GeminiProxyStatus> probeGemini(DioHttpClient client, CancelToken cancelToken) async {
     try {
-      // Step 1: Fast server-side Gemini region check (~400 bytes).
-      // Eliminates clearly blocked/dead proxies in <500ms before fetching the larger web page.
-      final apiResp = await client.probeUrl(
-        "https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSyDummyKeyForRegionCheck1234567890",
-        cancelToken: cancelToken,
-        timeout: const Duration(seconds: 5),
-      );
+      final results = await Future.wait([
+        // Signal 1: Gemini Developer API region check (~400B)
+        client.probeUrl(
+          "https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSyDummyKeyForRegionCheck1234567890",
+          cancelToken: cancelToken,
+          timeout: const Duration(seconds: 5),
+        ),
+        // Signal 2: Google AI Studio region redirect check (0B)
+        client.probeUrl(
+          "https://aistudio.google.com/",
+          cancelToken: cancelToken,
+          timeout: const Duration(seconds: 5),
+          followRedirects: false,
+        ),
+        // Signal 3: Gemini Web App RPC check (~100B)
+        client.probePostUrl(
+          "https://gemini.google.com/_/BardChatUi/data/batchexecute",
+          data: "f.req=%5B%5B%5B%22maGuAc%22%2C%22%5B0%5D%22%2Cnull%2C%22generic%22%5D%5D%5D",
+          cancelToken: cancelToken,
+          timeout: const Duration(seconds: 5),
+          headers: const {"Content-Type": "application/x-www-form-urlencoded;charset=utf-8"},
+        ),
+        // Signal 4a: Cloudflare trace country
+        client
+            .probeUrl(
+              "https://www.cloudflare.com/cdn-cgi/trace",
+              cancelToken: cancelToken,
+              timeout: const Duration(seconds: 4),
+            )
+            .catchError((_) => Response<String>(requestOptions: RequestOptions())),
+        // Signal 4b: ip-api country
+        client
+            .probeUrl(
+              "http://ip-api.com/json/?fields=status,countryCode,proxy,hosting,query",
+              cancelToken: cancelToken,
+              timeout: const Duration(seconds: 4),
+            )
+            .catchError((_) => Response<String>(requestOptions: RequestOptions())),
+      ]);
 
+      final apiResp = results[0];
+      final studioResp = results[1];
+      final rpcResp = results[2];
+      final cfResp = results[3];
+      final ipApiResp = results[4];
+
+      // Check Signal 1: Gemini API
       final apiCode = apiResp.statusCode ?? 0;
       final apiBody = (apiResp.data ?? "").toLowerCase();
-
       if (apiCode == 403 ||
           apiCode == 451 ||
           apiBody.contains("user location is not supported") ||
           apiBody.contains("location is not supported") ||
-          apiBody.contains("supported in your country") ||
           (!apiBody.contains("api_key_invalid") && !apiBody.contains("api key not valid"))) {
         return GeminiProxyStatus.blocked;
       }
 
-      // Step 2: Check gemini.google.com/app only for explicit geo-block messages.
-      // Shared VPN IPs often get `302 -> google.com/sorry/index` for unauthenticated
-      // requests even though logged-in browsers work fine; since Step 1 already
-      // proved the IP's country is accepted (API_KEY_INVALID), `sorry/index` or
-      // web timeouts must NOT mark a working proxy as blocked.
-      try {
-        final webResp = await client.probeUrl(
-          "https://gemini.google.com/app",
-          cancelToken: cancelToken,
-          timeout: const Duration(seconds: 8),
-          followRedirects: true,
-          maxRedirects: 3,
-          headers: const {"Accept-Language": "en-US,en;q=0.9"},
-        );
+      // Check Signal 2: AI Studio
+      final studioCode = studioResp.statusCode ?? 0;
+      final studioLoc = (studioResp.headers.value("location") ?? "").toLowerCase();
+      if (studioCode == 403 ||
+          studioCode == 451 ||
+          studioCode == 0 ||
+          studioLoc.contains("available_regions") ||
+          studioLoc.contains("unsupported")) {
+        return GeminiProxyStatus.blocked;
+      }
 
-        final webCode = webResp.statusCode ?? 0;
-        final finalUrl = webResp.realUri.toString().toLowerCase();
-        final webBody = (webResp.data ?? "")
-            .toLowerCase()
-            .replaceAll("&#39;", "'")
-            .replaceAll("&apos;", "'")
-            .replaceAll(r"\u0027", "'");
+      // Check Signal 3: Gemini Web App RPC
+      final rpcCode = rpcResp.statusCode ?? 0;
+      final rpcBody = (rpcResp.data ?? "").toLowerCase();
+      if (rpcCode != 200 || !rpcBody.contains("wrb.fr") || rpcBody.contains("unsupported")) {
+        return GeminiProxyStatus.blocked;
+      }
 
-        if (webCode == 403 ||
-            webCode == 451 ||
-            finalUrl.contains("unsupported") ||
-            webBody.contains("supported in your country") ||
-            webBody.contains("available in your country") ||
-            webBody.contains("available in your region") ||
-            webBody.contains("supported in your region") ||
-            webBody.contains("not supported in your") ||
-            webBody.contains("not available in your") ||
-            webBody.contains("stay tuned!")) {
-          return GeminiProxyStatus.blocked;
-        }
-      } catch (_) {
-        // Step 1 already confirmed API_KEY_INVALID (supported region); don't fail on web timeout.
+      // Check Signal 4: GeoIP country consistency against unsupported/sanctioned countries
+      final cfLoc = _extractTraceField(cfResp.data ?? "", "loc").toUpperCase();
+      if (cfLoc.isNotEmpty && _unsupportedCountries.contains(cfLoc)) {
+        return GeminiProxyStatus.blocked;
+      }
+
+      final ipApiBody = ipApiResp.data ?? "";
+      if (ipApiBody.isNotEmpty) {
+        try {
+          final parsed = jsonDecode(ipApiBody);
+          if (parsed is Map<String, dynamic>) {
+            final cc = (parsed["countryCode"] as String? ?? "").toUpperCase();
+            if (cc.isNotEmpty && _unsupportedCountries.contains(cc)) {
+              return GeminiProxyStatus.blocked;
+            }
+          }
+        } catch (_) {}
       }
 
       return GeminiProxyStatus.supported;
@@ -454,5 +556,15 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
     } catch (_) {
       return GeminiProxyStatus.blocked;
     }
+  }
+
+  static String _extractTraceField(String raw, String key) {
+    for (final line in raw.split('\n')) {
+      final idx = line.indexOf('=');
+      if (idx > 0 && line.substring(0, idx).trim() == key) {
+        return line.substring(idx + 1).trim();
+      }
+    }
+    return "";
   }
 }

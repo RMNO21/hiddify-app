@@ -76,7 +76,10 @@ class GeneralPage extends HookConsumerWidget {
                 isThreeLine: true,
                 secondary: const Icon(Icons.auto_awesome_rounded),
                 value: ref.watch(Preferences.geminiPriority),
-                onChanged: ref.read(Preferences.geminiPriority.notifier).update,
+                onChanged: (value) async {
+                  await ref.read(Preferences.geminiPriority.notifier).update(value);
+                  await ref.read(Preferences.geminiAutoMode.notifier).update(value);
+                },
               );
             },
           ),

@@ -201,4 +201,7 @@ abstract class Preferences {
 
   /// Prioritize proxies that can unblock Google Gemini when connecting and sorting.
   static final geminiPriority = PreferencesNotifier.create<bool, bool>("gemini_priority", false);
+
+  /// Whether the dedicated "Gemini" auto-selector mode (alongside lowest/balance) is active.
+  static final geminiAutoMode = PreferencesNotifier.create<bool, bool>("gemini_auto_mode", false);
 }

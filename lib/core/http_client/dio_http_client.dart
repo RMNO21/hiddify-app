@@ -131,6 +131,10 @@ class DioHttpClient with InfraLogger {
     );
   }
 
+  Future<bool> isLocalProxyReady() async {
+    return port > 0 && await isPortOpen("127.0.0.1", port, timeout: const Duration(milliseconds: 1200));
+  }
+
   /// Lightweight HTTP probe for checking service availability (e.g. Gemini)
   /// without retries and without throwing on non-2xx status codes.
   Future<Response<String>> probeUrl(
@@ -139,10 +143,11 @@ class DioHttpClient with InfraLogger {
     Duration timeout = const Duration(seconds: 6),
     bool followRedirects = true,
     int maxRedirects = 3,
+    bool? forceProxy,
     Map<String, dynamic>? headers,
   }) async {
-    final portOpen = port > 0 && await isPortOpen("127.0.0.1", port, timeout: const Duration(milliseconds: 1200));
-    final mode = portOpen ? "proxy" : "direct";
+    final useProxy = forceProxy ?? await isLocalProxyReady();
+    final mode = useProxy ? "proxy" : "direct";
     final dio = _dio[mode]!;
 
     final opts = Options(
@@ -161,6 +166,37 @@ class DioHttpClient with InfraLogger {
     )..disableRetry = true;
 
     return dio.get<String>(url, cancelToken: cancelToken, options: opts);
+  }
+
+  /// Lightweight HTTP POST probe without retries and without throwing on non-2xx status codes.
+  Future<Response<String>> probePostUrl(
+    String url, {
+    Object? data,
+    CancelToken? cancelToken,
+    Duration timeout = const Duration(seconds: 6),
+    bool? forceProxy,
+    Map<String, dynamic>? headers,
+  }) async {
+    final useProxy = forceProxy ?? await isLocalProxyReady();
+    final mode = useProxy ? "proxy" : "direct";
+    final dio = _dio[mode]!;
+
+    final opts = Options(
+      responseType: ResponseType.plain,
+      followRedirects: true,
+      maxRedirects: 3,
+      validateStatus: (_) => true,
+      sendTimeout: timeout,
+      receiveTimeout: timeout,
+      headers: {
+        "Connection": "close",
+        "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        if (headers != null) ...headers,
+      },
+    )..disableRetry = true;
+
+    return dio.post<String>(url, data: data, cancelToken: cancelToken, options: opts);
   }
 
   Future<Response> download(

@@ -8,6 +8,7 @@ import 'package:hiddify/core/preferences/general_preferences.dart';
 import 'package:hiddify/core/router/dialog/dialog_notifier.dart';
 import 'package:hiddify/core/widget/adaptive_icon.dart';
 import 'package:hiddify/features/connection/notifier/connection_notifier.dart';
+import 'package:hiddify/features/proxy/audit/ip_quality_audit_dialog.dart';
 import 'package:hiddify/features/proxy/gemini/gemini_priority_service.dart';
 import 'package:hiddify/features/proxy/keep_top/keep_top_widgets.dart';
 import 'package:hiddify/features/proxy/model/proxy_entity.dart';
@@ -37,6 +38,17 @@ class ProxiesOverviewPage extends HookConsumerWidget with PresLogger {
       appBar: AppBar(
         title: Text(t.pages.proxies.title),
         actions: [
+          if (proxies.valueOrNull != null)
+            Builder(
+              builder: (context) {
+                final isFa = Localizations.localeOf(context).languageCode == 'fa';
+                return IconButton(
+                  tooltip: isFa ? 'تست کیفیت آی‌پی' : 'Test IP Quality',
+                  onPressed: () => showIpQualityAuditDialog(context, ref),
+                  icon: const Icon(Icons.verified_user_rounded),
+                );
+              },
+            ),
           if (ref.watch(Preferences.geminiPriority) && proxies.valueOrNull != null)
             Builder(
               builder: (context) {
@@ -126,6 +138,10 @@ class ProxiesOverviewPage extends HookConsumerWidget with PresLogger {
                   final inUse = group.items.where((e) => !e.resting).toList();
                   final resting = group.items.where((e) => e.resting).toList();
                   final listed = inUse.where((e) => e.tag != lowestGroupTag && e.tag != balanceGroupTag).length;
+                  final geminiEnabled = ref.watch(Preferences.geminiPriority);
+                  final geminiAutoMode = geminiEnabled && ref.watch(Preferences.geminiAutoMode);
+                  final geminiState = geminiEnabled ? ref.watch(geminiPriorityProvider) : null;
+
                   Widget grid(List<OutboundInfo> items) => SliverGrid.builder(
                     itemCount: items.length,
                     gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
@@ -134,11 +150,15 @@ class ProxiesOverviewPage extends HookConsumerWidget with PresLogger {
                     ),
                     itemBuilder: (context, index) {
                       final proxy = items[index];
+                      final isSelected =
+                          geminiAutoMode && (proxy.tag == lowestGroupTag || proxy.tag == balanceGroupTag)
+                          ? false
+                          : group.selected == proxy.tag;
                       return ProxyTile(
                         proxy,
                         // a row keeps its own proxy when the list re-sorts, so a pop plays only on arrival
                         key: ValueKey(proxy.tag),
-                        selected: group.selected == proxy.tag,
+                        selected: isSelected,
                         // a pick goes through hundreds of proxies, a row or two change every second:
                         // their values change in place, nothing pops or loops
                         quiet: group.keepTopPicking,
@@ -155,6 +175,14 @@ class ProxiesOverviewPage extends HookConsumerWidget with PresLogger {
                   );
                   return CustomScrollView(
                     slivers: [
+                      if (geminiEnabled && geminiState != null)
+                        SliverToBoxAdapter(
+                          child: _GeminiModeTile(
+                            selected: geminiAutoMode,
+                            state: geminiState,
+                            onTap: () => ref.read(geminiPriorityProvider.notifier).selectGeminiMode(),
+                          ),
+                        ),
                       // under the proxies that run; over the ones still being tested, none of which
                       // is kept yet
                       if (group.keepTopPicking) ...[
@@ -207,6 +235,69 @@ class ProxiesOverviewPage extends HookConsumerWidget with PresLogger {
           ),
         ),
         loading: () => const Center(child: CircularProgressIndicator()),
+      ),
+    );
+  }
+}
+
+class _GeminiModeTile extends StatelessWidget {
+  const _GeminiModeTile({
+    required this.selected,
+    required this.state,
+    required this.onTap,
+  });
+
+  final bool selected;
+  final GeminiPriorityState state;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isFa = Localizations.localeOf(context).languageCode == 'fa';
+
+    final statusText = state.isChecking
+        ? (isFa
+              ? 'در حال بررسی جمنای (${state.testedCount}/${state.totalCount})...'
+              : 'Checking Gemini (${state.testedCount}/${state.totalCount})...')
+        : state.activeTag != null
+        ? (state.noSupportedFound
+              ? (isFa
+                    ? 'اولویت با جمنای (یافت نشد · متصل به ${state.activeTag})'
+                    : 'Gemini Priority (fallback · ${state.activeTag})')
+              : (isFa ? 'اولویت با جمنای (${state.activeTag})' : 'Gemini Priority (${state.activeTag})'))
+        : (isFa
+              ? 'اولویت با جمنای (انتخاب خودکار بهترین سرور جمنای)'
+              : 'Gemini Priority (auto-select best Gemini proxy)');
+
+    final iconColor = state.isChecking
+        ? theme.colorScheme.primary
+        : state.noSupportedFound
+        ? Colors.orange
+        : state.activeStatus == GeminiProxyStatus.supported
+        ? Colors.green
+        : theme.colorScheme.primary;
+
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+      elevation: 0,
+      color: selected ? theme.colorScheme.primaryContainer.withValues(alpha: 0.55) : theme.colorScheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: selected
+            ? BorderSide(color: theme.colorScheme.primary, width: 1.5)
+            : BorderSide(color: theme.colorScheme.outlineVariant.withValues(alpha: 0.4)),
+      ),
+      child: ListTile(
+        leading: state.isChecking
+            ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))
+            : Icon(Icons.auto_awesome_rounded, color: iconColor),
+        title: const Text('gemini', style: TextStyle(fontWeight: FontWeight.w600)),
+        subtitle: Text(statusText, maxLines: 1, overflow: TextOverflow.ellipsis),
+        trailing: selected
+            ? Icon(Icons.check_circle_rounded, color: theme.colorScheme.primary)
+            : const Icon(Icons.chevron_right_rounded),
+        onTap: onTap,
       ),
     );
   }

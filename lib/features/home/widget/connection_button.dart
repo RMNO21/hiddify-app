@@ -88,7 +88,9 @@ class ConnectionButton extends HookConsumerWidget {
     // Connected means some server answers; the user's pick or the chain hop can still be down.
     final health = ref.watch(connectionHealthProvider);
     final geminiEnabled = ref.watch(Preferences.geminiPriority);
+    final geminiAutoMode = geminiEnabled && ref.watch(Preferences.geminiAutoMode);
     final gemini = geminiEnabled ? ref.watch(geminiPriorityProvider) : null;
+    final showGeminiStatus = gemini != null && (geminiAutoMode || gemini.isChecking);
     final isFa = Localizations.localeOf(context).languageCode == 'fa';
     final h = t.connection.health;
     final chainName = health?.chain?.present(t) ?? '';
@@ -98,7 +100,7 @@ class ConnectionButton extends HookConsumerWidget {
 
     String? effectiveHint() {
       if (look == _Look.failed) return t.connection.tapToRetry;
-      if (look == _Look.connected && gemini != null) {
+      if (look == _Look.connected && showGeminiStatus) {
         if (gemini.isChecking) {
           return gemini.totalCount > 0
               ? (isFa

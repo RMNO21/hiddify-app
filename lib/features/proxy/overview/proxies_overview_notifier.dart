@@ -291,6 +291,7 @@ class ProxiesOverviewNotifier extends _$ProxiesOverviewNotifier with AppLogger {
     loggy.debug("changing proxy, group: [$groupTag] - outbound: [$outboundTag]");
     if (!state.hasValue) return;
     final outbounds = state.value!;
+    await ref.read(geminiPriorityProvider.notifier).disableGeminiAutoMode();
     await ref.read(hapticServiceProvider.notifier).lightImpact();
     final selected = await ref
         .read(proxyRepositoryProvider)
