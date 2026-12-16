@@ -34,7 +34,7 @@ env:
 jobs:
   build:
     name: windows-x64
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 60
     # A failed build does not stop the release of the other platforms.
     continue-on-error: true

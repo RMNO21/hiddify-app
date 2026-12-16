@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:gap/gap.dart';
+import 'package:hiddify/core/http_client/http_client_provider.dart';
 import 'package:hiddify/features/proxy/audit/ip_quality_audit_service.dart';
 import 'package:hiddify/features/proxy/gemini/gemini_priority_service.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -42,7 +43,10 @@ class _IpQualityAuditDialogState extends State<_IpQualityAuditDialog> {
     final token = CancelToken();
     _cancelToken = token;
     setState(() {
-      _future = IpQualityAuditService.runAudit(widget.parentRef, cancelToken: token);
+      _future = IpQualityAuditService.runAudit(
+        widget.parentRef.read(httpClientProvider),
+        cancelToken: token,
+      );
     });
   }
 

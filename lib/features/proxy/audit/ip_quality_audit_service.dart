@@ -3,9 +3,7 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:hiddify/core/http_client/dio_http_client.dart';
-import 'package:hiddify/core/http_client/http_client_provider.dart';
 import 'package:hiddify/features/proxy/gemini/gemini_priority_service.dart';
-import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 class IpAuditServiceResult {
   const IpAuditServiceResult({
@@ -99,15 +97,14 @@ class IpQualityAuditService {
     ('Netflix', 'https://www.netflix.com', {200, 301, 302, 307}),
   ];
 
-  static Future<IpQualityReport> runAudit(Ref ref, {CancelToken? cancelToken}) async {
-    final client = ref.read(httpClientProvider);
+  static Future<IpQualityReport> runAudit(DioHttpClient client, {CancelToken? cancelToken}) async {
     final token = cancelToken ?? CancelToken();
 
     if (Platform.isAndroid && !await client.isLocalProxyReady()) {
       throw StateError('Local Mixed Port is closed. Enable Mixed Port in Settings > Inbound.');
     }
 
-    final futureIpv4 = _safeGet(client, 'https://api.ipify.org', token, timeout: 5);
+    final futureIpv4 = _safeGet(client, 'https://api.ipify.org', token);
     final futureIpv6 = _safeGet(client, 'https://api64.ipify.org', token, timeout: 4);
     final futureIpInfo = _safeGetJson(client, 'https://ipinfo.io/json', token, timeout: 6);
     final futureIpApi = _safeGetJson(
@@ -116,7 +113,7 @@ class IpQualityAuditService {
       token,
       timeout: 6,
     );
-    final futureCf = _safeGet(client, 'https://www.cloudflare.com/cdn-cgi/trace', token, timeout: 5);
+    final futureCf = _safeGet(client, 'https://www.cloudflare.com/cdn-cgi/trace', token);
     final futureGemini = GeminiPriorityNotifier.probeGemini(client, token);
     final futureServices = Future.wait(_services.map((svc) => _checkService(client, svc, token)));
 
@@ -242,7 +239,6 @@ class IpQualityAuditService {
       final resp = await client.probeUrl(
         url,
         cancelToken: cancelToken,
-        timeout: const Duration(seconds: 6),
         followRedirects: false,
       );
       sw.stop();

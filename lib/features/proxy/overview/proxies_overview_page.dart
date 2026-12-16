@@ -151,9 +151,8 @@ class ProxiesOverviewPage extends HookConsumerWidget with PresLogger {
                     itemBuilder: (context, index) {
                       final proxy = items[index];
                       final isSelected =
-                          geminiAutoMode && (proxy.tag == lowestGroupTag || proxy.tag == balanceGroupTag)
-                          ? false
-                          : group.selected == proxy.tag;
+                          !(geminiAutoMode && (proxy.tag == lowestGroupTag || proxy.tag == balanceGroupTag)) &&
+                          group.selected == proxy.tag;
                       return ProxyTile(
                         proxy,
                         // a row keeps its own proxy when the list re-sorts, so a pop plays only on arrival
