@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:fpdart/fpdart.dart';
 import 'package:hiddify/core/model/optional_range.dart';
 import 'package:hiddify/core/model/region.dart';
+import 'package:hiddify/core/preferences/general_preferences.dart';
 import 'package:hiddify/core/utils/exception_handler.dart';
 import 'package:hiddify/core/utils/json_converters.dart';
 import 'package:hiddify/core/utils/preferences_utils.dart';
@@ -222,7 +223,11 @@ abstract class ConfigOptions {
   static final localProxyAuth = PreferencesNotifier.create<bool, bool>("local-proxy-auth", false);
 
   /// Whether the local port stays open in VPN mode, where every app already goes through the VPN.
-  static final localProxyInVpn = PreferencesNotifier.create<bool, bool>("local-proxy-in-vpn", false);
+  static final localProxyInVpn = PreferencesNotifier.create<bool, bool>(
+    "local-proxy-in-vpn",
+    false,
+    defaultValueFunction: (_) => defaultTargetPlatform == TargetPlatform.android,
+  );
 
   /// Whether picking proxy mode no longer shows how apps are pointed at it; the home page's Manual
   /// tab still does.
@@ -628,7 +633,9 @@ abstract class ConfigOptions {
       tproxyPort: ref.watch(tproxyPort),
       directPort: ref.watch(directPort),
       redirectPort: ref.watch(redirectPort),
-      enableMixedPort: ref.watch(enableMixedPort),
+      enableMixedPort:
+          ref.watch(enableMixedPort) ||
+          (defaultTargetPlatform == TargetPlatform.android && ref.watch(Preferences.geminiPriority)),
       enableTproxyPort: ref.watch(enableTproxyPort),
       enableDirectPort: ref.watch(enableDirectPort),
       enableRedirectPort: ref.watch(enableRedirectPort),
@@ -648,7 +655,9 @@ abstract class ConfigOptions {
       lanSharingPassword: ref.watch(lanSharingPassword),
       lanSharingPort: ref.watch(lanSharingPort),
       localProxyAuth: ref.watch(localProxyAuth),
-      localProxyInVpn: ref.watch(localProxyInVpn),
+      localProxyInVpn:
+          ref.watch(localProxyInVpn) ||
+          (defaultTargetPlatform == TargetPlatform.android && ref.watch(Preferences.geminiPriority)),
       enableFakeDns: ref.watch(enableFakeDns),
       // enableDnsRouting: ref.watch(enableDnsRouting),
       independentDnsCache: ref.watch(independentDnsCache),

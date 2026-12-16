@@ -105,7 +105,9 @@ class IpQualityAuditService {
     final token = cancelToken ?? CancelToken();
 
     if (Platform.isAndroid && !await client.isLocalProxyReady()) {
-      throw StateError('Local Mixed Port is closed. Enable Mixed Port in Settings > Inbound.');
+      throw StateError(
+        "Local proxy port is closed. Enable 'Local Proxy in VPN' & 'Mixed Port' in Settings > Inbound and reconnect VPN.",
+      );
     }
 
     final futureIpv4 = _safeGet(client, 'https://api.ipify.org', token);

@@ -11,6 +11,7 @@ import 'package:hiddify/features/connection/notifier/connection_notifier.dart';
 import 'package:hiddify/features/profile/notifier/active_profile_notifier.dart';
 import 'package:hiddify/features/proxy/data/proxy_data_providers.dart';
 import 'package:hiddify/features/proxy/model/proxy_entity.dart';
+import 'package:hiddify/features/settings/data/config_option_repository.dart';
 import 'package:hiddify/hiddifycore/generated/v2/hcore/hcore.pb.dart';
 import 'package:hiddify/utils/custom_loggers.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -276,10 +277,23 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
     if (await client.isLocalProxyReady()) return true;
 
     loggy.warning("gemini priority: Android local mixed port is unavailable; skipping direct probe to avoid IP leak");
+    var enabledNow = false;
+    if (!ref.read(ConfigOptions.enableMixedPort)) {
+      await ref.read(ConfigOptions.enableMixedPort.notifier).update(true);
+      enabledNow = true;
+    }
+    if (!ref.read(ConfigOptions.localProxyInVpn)) {
+      await ref.read(ConfigOptions.localProxyInVpn.notifier).update(true);
+      enabledNow = true;
+    }
     state = state.copyWith(isChecking: false, noSupportedFound: false, activeStatus: GeminiProxyStatus.unknown);
     ref
         .read(inAppNotificationControllerProvider)
-        .showInfoToast("Enable Mixed Port in Settings > Inbound to test Gemini on Android.");
+        .showInfoToast(
+          enabledNow
+              ? "Local Proxy in VPN was enabled automatically. Please reconnect VPN once to test Gemini."
+              : "Local Proxy in VPN is not open yet. Please reconnect VPN once or enable 'Local Proxy in VPN' in Settings > Inbound.",
+        );
     return false;
   }
 
