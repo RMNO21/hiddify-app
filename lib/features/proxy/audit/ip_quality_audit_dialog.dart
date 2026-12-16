@@ -184,8 +184,12 @@ class _IpQualityAuditDialogState extends State<_IpQualityAuditDialog> {
                   _InfoRow(
                     label: 'Gemini',
                     value: geminiOk
-                        ? (isFa ? 'باز و قابل استفاده ✅' : 'Supported ✅')
-                        : (isFa ? 'تحریم / مسدود ❌' : 'Blocked ❌'),
+                        ? (isFa
+                              ? 'باز و قابل استفاده ✅${report.geminiGoogleRegion != null ? " (${report.geminiGoogleRegion})" : ""}'
+                              : 'Supported ✅${report.geminiGoogleRegion != null ? " (${report.geminiGoogleRegion})" : ""}')
+                        : (isFa
+                              ? 'تحریم / مسدود ❌${report.geminiReason.isNotEmpty ? " (${report.geminiReason})" : ""}'
+                              : 'Blocked ❌${report.geminiReason.isNotEmpty ? " (${report.geminiReason})" : ""}'),
                   ),
                   const Gap(12),
 

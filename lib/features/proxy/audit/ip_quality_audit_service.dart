@@ -47,6 +47,8 @@ class IpQualityReport {
     required this.subnetDevices,
     required this.cfColo,
     required this.geminiStatus,
+    this.geminiGoogleRegion,
+    this.geminiReason = '',
     required this.services,
     required this.deductions,
   });
@@ -67,6 +69,8 @@ class IpQualityReport {
   final int subnetDevices;
   final String cfColo;
   final GeminiProxyStatus geminiStatus;
+  final String? geminiGoogleRegion;
+  final String geminiReason;
   final List<IpAuditServiceResult> services;
   final List<IpAuditDeduction> deductions;
 
@@ -114,7 +118,7 @@ class IpQualityAuditService {
       timeout: 6,
     );
     final futureCf = _safeGet(client, 'https://www.cloudflare.com/cdn-cgi/trace', token);
-    final futureGemini = GeminiPriorityNotifier.probeGemini(client, token);
+    final futureGemini = GeminiPriorityNotifier.probeGeminiDetailed(client, token);
     final futureServices = Future.wait(_services.map((svc) => _checkService(client, svc, token)));
 
     final ipv4Body = (await futureIpv4)?.trim() ?? '';
@@ -153,7 +157,8 @@ class IpQualityAuditService {
       }
     }
 
-    final geminiStatus = await futureGemini;
+    final geminiResult = await futureGemini;
+    final geminiStatus = geminiResult.status;
     final serviceResults = await futureServices;
 
     final isHosting =
@@ -223,6 +228,8 @@ class IpQualityAuditService {
       subnetDevices: subnetDevices,
       cfColo: cf['colo'] ?? '-',
       geminiStatus: geminiStatus,
+      geminiGoogleRegion: geminiResult.googleRegion,
+      geminiReason: geminiResult.reason,
       services: serviceResults,
       deductions: deductions,
     );

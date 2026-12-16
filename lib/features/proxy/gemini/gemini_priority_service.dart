@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -17,6 +16,18 @@ import 'package:hiddify/utils/custom_loggers.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 enum GeminiProxyStatus { unknown, checking, supported, blocked }
+
+class GeminiProbeResult {
+  const GeminiProbeResult({
+    required this.status,
+    this.googleRegion,
+    this.reason = '',
+  });
+
+  final GeminiProxyStatus status;
+  final String? googleRegion;
+  final String reason;
+}
 
 class GeminiCacheEntry {
   const GeminiCacheEntry({required this.status, required this.checkedAt});
@@ -81,26 +92,27 @@ final geminiPriorityProvider = NotifierProvider<GeminiPriorityNotifier, GeminiPr
 class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogger {
   static const _maxConnectCandidates = 15;
   static const _maxScanCandidates = 30;
-  static const _switchSettleDelay = Duration(milliseconds: 220);
+  static const _switchSettleDelay = Duration(milliseconds: 350);
 
-  static const _unsupportedCountries = <String>{
-    'IR',
-    'RU',
-    'BY',
-    'CN',
-    'HK',
-    'MO',
-    'KP',
-    'SY',
-    'CU',
-    'VE',
-    'AF',
-    'MM',
-    'SD',
-    'SS',
-    'YE',
-    'LY',
+  static const _unsupportedGoogleRegions = <String>{
+    'IRN',
+    'RUS',
+    'BLR',
+    'CHN',
+    'HKG',
+    'MAC',
+    'PRK',
+    'SYR',
+    'CUB',
+    'VEN',
+    'AFG',
+    'MMR',
+    'SDN',
+    'SSD',
+    'YEM',
+    'LBY',
   };
+  static final _googleRegionRegex = RegExp(r',2,1,200,"([A-Z]{3})"');
 
   CancelToken? _cancelToken;
   int _epoch = 0;
@@ -345,14 +357,18 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
       await Future<void>.delayed(_switchSettleDelay);
       if (epoch != _epoch || cancelToken.isCancelled || !_isConnected) return;
 
-      final result = await probeGemini(client, cancelToken);
+      final probe = await probeGeminiDetailed(client, cancelToken);
       if (epoch != _epoch || cancelToken.isCancelled) return;
 
+      loggy.debug(
+        "gemini probe [${candidate.tag}]: status=${probe.status.name}, region=${probe.googleRegion}, reason=${probe.reason}",
+      );
+
       final updatedCache = Map<String, GeminiCacheEntry>.from(state.cache)
-        ..[candidate.tag] = GeminiCacheEntry(status: result, checkedAt: DateTime.now());
+        ..[candidate.tag] = GeminiCacheEntry(status: probe.status, checkedAt: DateTime.now());
       state = state.copyWith(cache: updatedCache);
 
-      if (result == GeminiProxyStatus.supported) {
+      if (probe.status == GeminiProxyStatus.supported) {
         foundTag = candidate.tag;
         break;
       }
@@ -422,14 +438,18 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
       await Future<void>.delayed(_switchSettleDelay);
       if (epoch != _epoch || cancelToken.isCancelled || !_isConnected) return;
 
-      final result = await probeGemini(client, cancelToken);
+      final probe = await probeGeminiDetailed(client, cancelToken);
       if (epoch != _epoch || cancelToken.isCancelled) return;
 
+      loggy.debug(
+        "gemini scan [${candidate.tag}]: status=${probe.status.name}, region=${probe.googleRegion}, reason=${probe.reason}",
+      );
+
       final updatedCache = Map<String, GeminiCacheEntry>.from(state.cache)
-        ..[candidate.tag] = GeminiCacheEntry(status: result, checkedAt: DateTime.now());
+        ..[candidate.tag] = GeminiCacheEntry(status: probe.status, checkedAt: DateTime.now());
       state = state.copyWith(cache: updatedCache);
 
-      if (result == GeminiProxyStatus.supported && bestGeminiTag == null) {
+      if (probe.status == GeminiProxyStatus.supported && bestGeminiTag == null) {
         bestGeminiTag = candidate.tag;
       }
     }
@@ -449,71 +469,135 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
     );
   }
 
-  /// Multi-signal lightweight Gemini probe (<1KB total):
-  /// 1. Gemini API geo check (`API_KEY_INVALID` vs location unsupported)
-  /// 2. AI Studio region redirect check (`403`/`available_regions`)
-  /// 3. Gemini Web App RPC (`batchexecute` `maGuAc` -> `wrb.fr`)
-  /// 4. GeoIP country cross-check (`cloudflare cdn-cgi/trace` + `ip-api.com`)
   static Future<GeminiProxyStatus> probeGemini(DioHttpClient client, CancelToken cancelToken) async {
+    final result = await probeGeminiDetailed(client, cancelToken);
+    return result.status;
+  }
+
+  /// Multi-signal Gemini probe:
+  /// 1. Actual `https://gemini.google.com/?hl=en` page + Google internal 3-letter region (`IRN`/`RUS`/etc.) + CAPTCHA redirect check
+  /// 2. Gemini Developer API geo check (`API_KEY_INVALID` vs location unsupported)
+  /// 3. Google AI Studio region redirect check (`403`/`available_regions`)
+  static Future<GeminiProbeResult> probeGeminiDetailed(DioHttpClient client, CancelToken cancelToken) async {
+    const webHeaders = <String, dynamic>{
+      'Cookie': 'SOCS=CAESHAgBEhJnd3NfMjAyMzA4MTAtMF9SQzIaAmVuIAEaBgiAo_CmBg',
+      'Accept-Language': 'en-US,en;q=0.9',
+    };
+
     try {
       final results = await Future.wait([
-        // Signal 1: Gemini Developer API region check (~400B)
-        client.probeUrl(
-          "https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSyDummyKeyForRegionCheck1234567890",
-          cancelToken: cancelToken,
-          timeout: const Duration(seconds: 5),
-        ),
-        // Signal 2: Google AI Studio region redirect check (0B)
-        client.probeUrl(
-          "https://aistudio.google.com/",
-          cancelToken: cancelToken,
-          timeout: const Duration(seconds: 5),
-          followRedirects: false,
-        ),
-        // Signal 3: Gemini Web App RPC check (~100B)
-        client.probePostUrl(
-          "https://gemini.google.com/_/BardChatUi/data/batchexecute",
-          data: "f.req=%5B%5B%5B%22maGuAc%22%2C%22%5B0%5D%22%2Cnull%2C%22generic%22%5D%5D%5D",
-          cancelToken: cancelToken,
-          timeout: const Duration(seconds: 5),
-          headers: const {"Content-Type": "application/x-www-form-urlencoded;charset=utf-8"},
-        ),
-        // Signal 4a: Cloudflare trace country
+        // Signal 1: Actual Gemini Web App + Google internal region check
         client
             .probeUrl(
-              "https://www.cloudflare.com/cdn-cgi/trace",
+              "https://gemini.google.com/?hl=en",
               cancelToken: cancelToken,
-              timeout: const Duration(seconds: 4),
+              timeout: const Duration(seconds: 10),
+              followRedirects: false,
+              headers: webHeaders,
             )
             .catchError((_) => Response<String>(requestOptions: RequestOptions())),
-        // Signal 4b: ip-api country
+        // Signal 2: Gemini Developer API region check (~400B)
         client
             .probeUrl(
-              "http://ip-api.com/json/?fields=status,countryCode,proxy,hosting,query",
+              "https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSyDummyKeyForRegionCheck1234567890",
               cancelToken: cancelToken,
-              timeout: const Duration(seconds: 4),
+            )
+            .catchError((_) => Response<String>(requestOptions: RequestOptions())),
+        // Signal 3: Google AI Studio region redirect check (0B)
+        client
+            .probeUrl(
+              "https://aistudio.google.com/",
+              cancelToken: cancelToken,
+              followRedirects: false,
             )
             .catchError((_) => Response<String>(requestOptions: RequestOptions())),
       ]);
 
-      final apiResp = results[0];
-      final studioResp = results[1];
-      final rpcResp = results[2];
-      final cfResp = results[3];
-      final ipApiResp = results[4];
+      var webResp = results[0];
+      final apiResp = results[1];
+      final studioResp = results[2];
 
-      // Check Signal 1: Gemini API
+      // Check Signal 1: Gemini Web App (with up to 1 safe same-origin redirect hop)
+      var webCode = webResp.statusCode ?? 0;
+      if (const {301, 302, 303, 307, 308}.contains(webCode)) {
+        final loc = webResp.headers.value('location') ?? '';
+        final locLower = loc.toLowerCase();
+        if (locLower.contains('sorry') ||
+            locLower.contains('unsupported') ||
+            locLower.contains('available_regions') ||
+            locLower.contains('servicenotallowed') ||
+            locLower.contains('consent.google')) {
+          return GeminiProbeResult(status: GeminiProxyStatus.blocked, reason: 'Redirected ($loc)');
+        }
+        if (locLower.startsWith('https://gemini.google.com/') || locLower.startsWith('/')) {
+          final targetUrl = loc.startsWith('/') ? 'https://gemini.google.com$loc' : loc;
+          try {
+            webResp = await client.probeUrl(
+              targetUrl,
+              cancelToken: cancelToken,
+              timeout: const Duration(seconds: 10),
+              followRedirects: false,
+              headers: webHeaders,
+            );
+            webCode = webResp.statusCode ?? 0;
+          } catch (_) {
+            return const GeminiProbeResult(status: GeminiProxyStatus.blocked, reason: 'Redirect request failed');
+          }
+        } else {
+          return GeminiProbeResult(status: GeminiProxyStatus.blocked, reason: 'Unexpected redirect ($loc)');
+        }
+      }
+
+      if (webCode != 200) {
+        return GeminiProbeResult(status: GeminiProxyStatus.blocked, reason: 'HTTP $webCode');
+      }
+
+      final webBody = webResp.data ?? '';
+      final webBodyLower = webBody.toLowerCase();
+      if (webBodyLower.contains("isn't currently supported") ||
+          webBodyLower.contains("not supported in your country") ||
+          webBodyLower.contains("stay tuned!")) {
+        return const GeminiProbeResult(status: GeminiProxyStatus.blocked, reason: 'Unsupported country page');
+      }
+
+      final googleRegion = _googleRegionRegex.firstMatch(webBody)?.group(1)?.toUpperCase();
+      if (googleRegion != null) {
+        if (_unsupportedGoogleRegions.contains(googleRegion)) {
+          return GeminiProbeResult(
+            status: GeminiProxyStatus.blocked,
+            googleRegion: googleRegion,
+            reason: 'Google region: $googleRegion',
+          );
+        }
+      } else {
+        final hasAppShell =
+            webBody.contains('45631641,null,true') ||
+            webBody.contains('45617354,null,true') ||
+            webBody.contains('"45617354":true') ||
+            webBody.contains(r'\"45617354\":true') ||
+            webBody.contains('chat-window');
+        if (!hasAppShell) {
+          return const GeminiProbeResult(status: GeminiProxyStatus.blocked, reason: 'Gemini app shell missing');
+        }
+      }
+
+      // Check Signal 2: Gemini API
       final apiCode = apiResp.statusCode ?? 0;
       final apiBody = (apiResp.data ?? "").toLowerCase();
       if (apiCode == 403 ||
           apiCode == 451 ||
+          apiCode == 0 ||
           apiBody.contains("user location is not supported") ||
           apiBody.contains("location is not supported") ||
           (!apiBody.contains("api_key_invalid") && !apiBody.contains("api key not valid"))) {
-        return GeminiProxyStatus.blocked;
+        return GeminiProbeResult(
+          status: GeminiProxyStatus.blocked,
+          googleRegion: googleRegion,
+          reason: 'Gemini API geo-blocked',
+        );
       }
 
-      // Check Signal 2: AI Studio
+      // Check Signal 3: AI Studio
       final studioCode = studioResp.statusCode ?? 0;
       final studioLoc = (studioResp.headers.value("location") ?? "").toLowerCase();
       if (studioCode == 403 ||
@@ -521,50 +605,22 @@ class GeminiPriorityNotifier extends Notifier<GeminiPriorityState> with AppLogge
           studioCode == 0 ||
           studioLoc.contains("available_regions") ||
           studioLoc.contains("unsupported")) {
-        return GeminiProxyStatus.blocked;
+        return GeminiProbeResult(
+          status: GeminiProxyStatus.blocked,
+          googleRegion: googleRegion,
+          reason: 'AI Studio geo-blocked',
+        );
       }
 
-      // Check Signal 3: Gemini Web App RPC
-      final rpcCode = rpcResp.statusCode ?? 0;
-      final rpcBody = (rpcResp.data ?? "").toLowerCase();
-      if (rpcCode != 200 || !rpcBody.contains("wrb.fr") || rpcBody.contains("unsupported")) {
-        return GeminiProxyStatus.blocked;
-      }
-
-      // Check Signal 4: GeoIP country consistency against unsupported/sanctioned countries
-      final cfLoc = _extractTraceField(cfResp.data ?? "", "loc").toUpperCase();
-      if (cfLoc.isNotEmpty && _unsupportedCountries.contains(cfLoc)) {
-        return GeminiProxyStatus.blocked;
-      }
-
-      final ipApiBody = ipApiResp.data ?? "";
-      if (ipApiBody.isNotEmpty) {
-        try {
-          final parsed = jsonDecode(ipApiBody);
-          if (parsed is Map<String, dynamic>) {
-            final cc = (parsed["countryCode"] as String? ?? "").toUpperCase();
-            if (cc.isNotEmpty && _unsupportedCountries.contains(cc)) {
-              return GeminiProxyStatus.blocked;
-            }
-          }
-        } catch (_) {}
-      }
-
-      return GeminiProxyStatus.supported;
+      return GeminiProbeResult(
+        status: GeminiProxyStatus.supported,
+        googleRegion: googleRegion,
+        reason: googleRegion != null ? 'Google region: $googleRegion' : 'OK',
+      );
     } on DioException catch (_) {
-      return GeminiProxyStatus.blocked;
+      return const GeminiProbeResult(status: GeminiProxyStatus.blocked, reason: 'Network error');
     } catch (_) {
-      return GeminiProxyStatus.blocked;
+      return const GeminiProbeResult(status: GeminiProxyStatus.blocked, reason: 'Probe error');
     }
-  }
-
-  static String _extractTraceField(String raw, String key) {
-    for (final line in raw.split('\n')) {
-      final idx = line.indexOf('=');
-      if (idx > 0 && line.substring(0, idx).trim() == key) {
-        return line.substring(idx + 1).trim();
-      }
-    }
-    return "";
   }
 }
